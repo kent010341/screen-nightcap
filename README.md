@@ -1,24 +1,22 @@
 # screen-nightcap
 
-The nightcap for [screen-caffeine](https://github.com/kent010341/screen-caffeine). screen-caffeine keeps the screen awake with the Screen Wake Lock API; screen-nightcap is a small local server that tells it to stop. When a local job finishes it calls `POST /done`, the server pushes the event to the page over SSE, and the page releases its wake lock so the screen can sleep again.
+A small local server that lets a local job tell a web page "done". The job calls `POST /done`; every page subscribed to `/events` gets the event over SSE and can react, for example by releasing a screen wake lock so the screen can sleep again.
 
 It binds `127.0.0.1` only and has no dependencies (Node 22+).
 
 ```
-local job --POST /done--> screen-nightcap --SSE--> screen-caffeine --> release wake lock
+local job --POST /done--> screen-nightcap --SSE--> web page --> react (e.g. release wake lock)
 ```
 
-The server also serves the screen-caffeine files, so the page and the API share one origin: no CORS, no mixed content, no Private Network Access prompts. Listening for the signal is opt-in on the screen-caffeine side; without it the page behaves as before.
+It can also serve the page's own files (`--static`), so the page and the API share one origin: no CORS, no mixed content, no Private Network Access prompts.
 
 ## Running
 
 ```sh
-node server.mjs                                  # reads config.json next to server.mjs
-node server.mjs --static ../screen-caffeine      # serve screen-caffeine from a local clone
+node server.mjs                        # reads config.json next to server.mjs
+node server.mjs --static ./my-page     # also serve a page's files from a directory
 node server.mjs --config my.json --port 9000
 ```
-
-Then open http://127.0.0.1:8787/ instead of the hosted screen-caffeine page.
 
 If the port is already in use, the server prints an error and exits with code 1.
 
@@ -69,6 +67,23 @@ The `job` and `id` parameters are interchangeable; when omitted the job is `defa
 curl -X POST http://127.0.0.1:8787/done
 curl -X POST "http://127.0.0.1:8787/done?id=build"   # a specific job
 ```
+
+## Client example
+
+Minimal page-side code (served by this server, so relative paths work):
+
+```js
+const es = new EventSource('/events');
+const onDone = () => {
+  es.close();
+  // release the wake lock, update the UI, ...
+};
+es.addEventListener('done', onDone);
+```
+
+A `status` event with `{"done":false}` arrives first when the job is not done yet; it can be ignored. When the server is down, `EventSource` keeps retrying on its own.
+
+[screen-caffeine](https://github.com/kent010341/screen-caffeine) is one such page: serve a local clone with `--static ../screen-caffeine` and open http://127.0.0.1:8787/.
 
 ## Security
 

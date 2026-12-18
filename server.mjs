@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// screen-nightcap: local "done" signal server for screen-caffeine.
+// screen-nightcap: local "done" signal server for web pages (SSE).
 // Zero dependencies. Binds 127.0.0.1 only.
 //
 //   node server.mjs [--config config.json] [--port 8787] [--static <dir>]
