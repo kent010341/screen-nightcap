@@ -61,7 +61,7 @@ SSE events:
 - `event: status`, `data: {"done":false}`: the initial state, or sent after a reset.
 - `event: done`, `data: {"done":true,"at":1765000000000}`: the job finished. If the job is already done when a client connects, this is the first event it gets.
 
-`at` is the time of the latest `POST /done` in epoch milliseconds, and every `POST /done` gets a new one, even when the job is already done. A client that has handled a signal and later starts over can remember its `at` and ignore that same signal when it reconnects, so only a new `POST /done` stops it again. No `POST /reset` is needed for that.
+`at` is the time of the latest `POST /done` in epoch milliseconds, and every `POST /done` gets a new one, even when the job is already done. Because the server replays its current state to every new connection, a client should compare `at` with when it started waiting (it runs on the same machine, so the clocks agree) and ignore older signals. Then a done state left over from an earlier job does not stop a page opened later, while a job that finished during a reconnect is still caught. No `POST /reset` is needed for that.
 
 The `job` and `id` parameters are interchangeable; when omitted the job is `default`. The done flag lives in memory only and is cleared when the server restarts.
 
