@@ -1,0 +1,13 @@
+{
+  "port": 8787,
+  "static": null,
+  "heartbeatMs": 20000,
+  "retryMs": 2000,
+  "paths": {
+    "events": "/events",
+    "status": "/status",
+    "done": "/done",
+    "reset": "/reset",
+    "testPage": "/_test"
+  }
+}
