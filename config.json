@@ -3,6 +3,7 @@
   "static": null,
   "heartbeatMs": 20000,
   "retryMs": 2000,
+  "allowedOrigins": [],
   "paths": {
     "events": "/events",
     "status": "/status",

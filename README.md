@@ -8,7 +8,7 @@ It binds `127.0.0.1` only and has no dependencies (Node 22+).
 local job --POST /done--> screen-nightcap --SSE--> web page --> react (e.g. release wake lock)
 ```
 
-It can also serve the page's own files (`--static`), so the page and the API share one origin: no CORS, no mixed content, no Private Network Access prompts.
+It can also serve the page's own files (`--static`), so the page and the API share one origin: no CORS, no mixed content, no Private Network Access prompts. A page hosted elsewhere can still connect if its origin is in `allowedOrigins`. Browsers treat `http://localhost` and `http://127.0.0.1` as secure, so an HTTPS page may reach them, but Chrome may ask the user for local network access first.
 
 ## Running
 
@@ -28,6 +28,7 @@ If the port is already in use, the server prints an error and exits with code 1.
   "static": null,
   "heartbeatMs": 20000,
   "retryMs": 2000,
+  "allowedOrigins": [],
   "paths": {
     "events": "/events",
     "status": "/status",
@@ -41,6 +42,7 @@ If the port is already in use, the server prints an error and exits with code 1.
 - By default the server reads `config.json` from the directory of `server.mjs`; use `--config <path>` to pick another file. If the file does not exist, all defaults apply. `paths` may list only the entries you want to change.
 - A relative `static` path is resolved against the config file's directory.
 - `--port` and `--static` on the command line override the config file.
+- `allowedOrigins` lists other origins whose pages may read `/events` and `/status`, for example a page on GitHub Pages: `["https://example.github.io"]`. Each entry is `scheme://host[:port]` with no path or trailing slash. Those responses get `Access-Control-Allow-Origin`, and preflights also get `Access-Control-Allow-Private-Network: true`. Empty means same-origin only.
 - The server refuses to start on invalid JSON, a path that does not start with `/`, duplicate paths, or an unknown key under `paths`.
 
 ## API (default paths)
@@ -48,8 +50,8 @@ If the port is already in use, the server prints an error and exits with code 1.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/events[?job=]` | SSE. Sends the current state on connect, then pushes changes; sends `: ping` every `heartbeatMs` |
-| GET | `/status[?job=]` | `{"done": bool}`, for the polling fallback |
-| POST | `/done[?id=]` | Sets done=true and broadcasts; returns 204 |
+| GET | `/status[?job=]` | `{"done": false}` or `{"done": true, "at": <ms>}`, for the polling fallback |
+| POST | `/done[?id=]` | Sets done=true with a new `at` and broadcasts; returns 204 |
 | POST | `/reset[?id=]` | Sets done=false and broadcasts; returns 204 |
 | GET | `/_test` | Built-in SSE test page (no wake lock) |
 | GET | anything else | Files from `static` when set; otherwise `/` is the test page and everything else is 404 |
@@ -57,7 +59,9 @@ If the port is already in use, the server prints an error and exits with code 1.
 SSE events:
 
 - `event: status`, `data: {"done":false}`: the initial state, or sent after a reset.
-- `event: done`, `data: {"done":true}`: the job finished. If the job is already done when a client connects, this is the first event it gets.
+- `event: done`, `data: {"done":true,"at":1765000000000}`: the job finished. If the job is already done when a client connects, this is the first event it gets.
+
+`at` is the time of the latest `POST /done` in epoch milliseconds, and every `POST /done` gets a new one, even when the job is already done. A client that has handled a signal and later starts over can remember its `at` and ignore that same signal when it reconnects, so only a new `POST /done` stops it again. No `POST /reset` is needed for that.
 
 The `job` and `id` parameters are interchangeable; when omitted the job is `default`. The done flag lives in memory only and is cleared when the server restarts.
 

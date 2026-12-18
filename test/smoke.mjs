@@ -29,10 +29,10 @@ function startServer(args = []) {
   });
 }
 
-function request(port, method, p, { host } = {}) {
+function request(port, method, p, { host, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: '127.0.0.1', port, method, path: p, headers: { Host: host ?? `127.0.0.1:${port}` } },
+      { host: '127.0.0.1', port, method, path: p, headers: { Host: host ?? `127.0.0.1:${port}`, ...headers } },
       (res) => {
         let body = '';
         res.setEncoding('utf8');
@@ -108,8 +108,20 @@ async function main() {
     ev = await s2.next();
     check('2  late subscriber gets done immediately', ev.event === 'done' && ev.data.done === true, JSON.stringify(ev));
 
+    check('done carries a numeric at', Number.isSafeInteger(ev.data.at), JSON.stringify(ev));
+    const firstAt = ev.data.at;
     let r = await request(p, 'GET', '/status');
-    check('/status -> {"done":true}', r.status === 200 && JSON.parse(r.body).done === true, r.body);
+    check('/status -> {"done":true,"at":...}', r.status === 200 && JSON.parse(r.body).done === true &&
+      JSON.parse(r.body).at === firstAt, r.body);
+
+    // a repeated POST /done while already done is a new signal
+    await new Promise((res) => setTimeout(res, 5));
+    await request(p, 'POST', '/done');
+    ev = await s1.next();
+    check('repeated done broadcasts a newer at', ev.event === 'done' && ev.data.at > firstAt, JSON.stringify(ev));
+    ev = await s2.next();
+    r = await request(p, 'GET', '/status');
+    check('/status reflects the newer at', JSON.parse(r.body).at === ev.data.at, r.body);
 
     // reset
     check('POST /reset -> 204', (await request(p, 'POST', '/reset')).status === 204);
@@ -207,6 +219,7 @@ async function main() {
       JSON.stringify({
         port: 1, // overridden by --port 0 from startServer
         static: 'www', // relative to the config file
+        allowedOrigins: ['https://pages.example'],
         paths: { events: '/api/sse', done: '/api/finish', status: '/api/state' },
       }),
     );
@@ -227,6 +240,35 @@ async function main() {
       check('config: old /done no longer an endpoint', (await request(p, 'POST', '/done')).status === 405);
       r = await request(p, 'GET', '/_test');
       check('config: test page uses custom paths', r.body.includes('"/api/sse"') && r.body.includes('"/api/finish"'));
+
+      // CORS
+      const allowed = { Origin: 'https://pages.example' };
+      const other = { Origin: 'https://evil.example' };
+      r = await request(p, 'GET', '/api/state', { headers: allowed });
+      check('cors: allowed origin gets ACAO on status', r.headers['access-control-allow-origin'] === 'https://pages.example');
+      r = await request(p, 'GET', '/api/state', { headers: other });
+      check('cors: other origin gets no ACAO', r.status === 200 && !('access-control-allow-origin' in r.headers));
+      const sse = await new Promise((resolve, reject) => {
+        const req = http.get(
+          { host: '127.0.0.1', port: p, path: '/api/sse', headers: allowed },
+          (res) => {
+            resolve(res.headers);
+            req.destroy();
+          },
+        );
+        req.on('error', (e) => e.code === 'ECONNRESET' || reject(e));
+      });
+      check('cors: allowed origin gets ACAO on events', sse['access-control-allow-origin'] === 'https://pages.example');
+      r = await request(p, 'OPTIONS', '/api/sse', {
+        headers: { ...allowed, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Private-Network': 'true' },
+      });
+      check('cors: preflight from allowed origin -> 204 + private network',
+        r.status === 204 && r.headers['access-control-allow-private-network'] === 'true' &&
+        r.headers['access-control-allow-origin'] === 'https://pages.example');
+      r = await request(p, 'OPTIONS', '/api/sse', { headers: other });
+      check('cors: preflight from other origin -> 403', r.status === 403);
+      r = await request(p, 'POST', '/api/finish', { headers: allowed });
+      check('cors: done endpoint never sends ACAO', !('access-control-allow-origin' in r.headers));
     } finally {
       c.proc.kill();
     }
@@ -245,6 +287,8 @@ async function main() {
     check('config: duplicate path -> exit 1', (await exitCode(['--config', bad('b.json', '{"paths":{"done":"/events"}}')])) === 1);
     check('config: path without / -> exit 1', (await exitCode(['--config', bad('c.json', '{"paths":{"done":"done"}}')])) === 1);
     check('config: unknown path key -> exit 1', (await exitCode(['--config', bad('d.json', '{"paths":{"stop":"/stop"}}')])) === 1);
+    check('config: origin with trailing slash -> exit 1',
+      (await exitCode(['--config', bad('e.json', '{"allowedOrigins":["https://a.example/"]}')])) === 1);
     check('config: missing --config file -> exit 1', (await exitCode(['--config', path.join(ctmp, 'nope.json')])) === 1);
   } finally {
     fs.rmSync(ctmp, { recursive: true, force: true });

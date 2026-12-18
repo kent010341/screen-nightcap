@@ -8,8 +8,8 @@
 // --port / --static override it. Default endpoints:
 //
 //   GET  /events[?job=]   SSE: current state on connect, then changes; ": ping" heartbeat
-//   GET  /status[?job=]   {"done": bool}
-//   POST /done[?id=]      done=true, broadcast, 204
+//   GET  /status[?job=]   {"done": false} or {"done": true, "at": <ms of latest POST /done>}
+//   POST /done[?id=]      done=true with a new `at`, broadcast, 204
 //   POST /reset[?id=]     done=false, broadcast, 204
 //   GET  /_test           built-in SSE test page (always available)
 //   GET  /...             files from static dir; without one, / is the test page
@@ -27,6 +27,8 @@ const DEFAULTS = {
   static: null,
   heartbeatMs: 20_000,
   retryMs: 2_000,
+  // Other origins (e.g. a page on GitHub Pages) allowed to read /events and /status.
+  allowedOrigins: [],
   paths: {
     events: '/events',
     status: '/status',
@@ -90,6 +92,19 @@ function loadConfig(cli) {
   for (const k of ['heartbeatMs', 'retryMs']) {
     if (!Number.isInteger(cfg[k]) || cfg[k] <= 0) fail(`invalid ${k}: ${cfg[k]}`);
   }
+  if (!Array.isArray(cfg.allowedOrigins)) fail('allowedOrigins must be an array');
+  for (const o of cfg.allowedOrigins) {
+    let origin = null;
+    try {
+      origin = new URL(o).origin;
+    } catch {
+      // reported below
+    }
+    if (typeof o !== 'string' || origin !== o) {
+      fail(`invalid allowedOrigins entry: ${JSON.stringify(o)} (use scheme://host[:port], no path or trailing slash)`);
+    }
+  }
+  cfg.allowedOrigins = new Set(cfg.allowedOrigins);
   const seen = new Set();
   for (const [k, v] of Object.entries(cfg.paths)) {
     if (!(k in DEFAULTS.paths)) fail(`unknown paths.${k}`);
@@ -120,7 +135,7 @@ const jobs = new Map();
 function getJob(id) {
   let job = jobs.get(id);
   if (!job) {
-    job = { done: false, clients: new Set() };
+    job = { done: false, at: null, clients: new Set() };
     jobs.set(id, job);
   }
   return job;
@@ -134,13 +149,43 @@ function sseSend(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+/** Public state: `at` (ms epoch of the latest POST /done) identifies each done signal. */
+function stateOf(job) {
+  return job.done ? { done: true, at: job.at } : { done: false };
+}
+
 function setDone(id, done) {
   const job = getJob(id);
   job.done = done;
-  for (const res of job.clients) sseSend(res, done ? 'done' : 'status', { done });
+  job.at = done ? Date.now() : null;
+  for (const res of job.clients) sseSend(res, done ? 'done' : 'status', stateOf(job));
 }
 
 // ---------- handlers ----------
+/**
+ * Let an allowed cross-origin page read this response. Same-origin requests need nothing.
+ * @returns {boolean} whether the request came from an allowed other origin
+ */
+function applyCors(req, res) {
+  res.setHeader('Vary', 'Origin');
+  const origin = req.headers.origin;
+  if (!origin || !opts.allowedOrigins.has(origin)) return false;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  return true;
+}
+
+/** Preflight for /events and /status, including Chrome's Private Network Access header. */
+function handlePreflight(req, res) {
+  if (!applyCors(req, res)) return sendText(res, 403, 'Forbidden: origin not allowed');
+  res.writeHead(204, {
+    'Access-Control-Allow-Methods': 'GET, HEAD',
+    'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '',
+    'Access-Control-Allow-Private-Network': 'true',
+    'Access-Control-Max-Age': '600',
+  });
+  res.end();
+}
+
 function handleEvents(req, res, id) {
   const job = getJob(id);
   res.writeHead(200, {
@@ -150,7 +195,7 @@ function handleEvents(req, res, id) {
     'X-Accel-Buffering': 'no',
   });
   res.write(`retry: ${opts.retryMs}\n\n`);
-  sseSend(res, job.done ? 'done' : 'status', { done: job.done });
+  sseSend(res, job.done ? 'done' : 'status', stateOf(job));
   job.clients.add(res);
   req.socket.setKeepAlive(true);
   req.on('close', () => job.clients.delete(res));
@@ -272,12 +317,16 @@ const server = http.createServer((req, res) => {
   const m = req.method;
 
   if (pathname === P.events) {
+    if (m === 'OPTIONS') return handlePreflight(req, res);
     if (m !== 'GET') return methodNotAllowed(res, 'GET');
+    applyCors(req, res);
     return handleEvents(req, res, jobIdFrom(url));
   }
   if (pathname === P.status) {
+    if (m === 'OPTIONS') return handlePreflight(req, res);
     if (m !== 'GET' && m !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
-    return sendJson(res, 200, { done: getJob(jobIdFrom(url)).done });
+    applyCors(req, res);
+    return sendJson(res, 200, stateOf(getJob(jobIdFrom(url))));
   }
   if (pathname === P.done || pathname === P.reset) {
     if (m !== 'POST') return methodNotAllowed(res, 'POST');
